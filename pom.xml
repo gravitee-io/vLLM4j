@@ -425,9 +425,14 @@
                                  ("BatchPrefillWithPagedKVCache ... invalid
                                  argument"); TRITON_ATTN works there. Honored
                                  only on the CUDA backend (see VllmEngine), so it
-                                 is a no-op for metal/cpu runs of this profile. -->
+                                 is a no-op for metal/cpu runs of this profile.
+                                 LC_ALL=C: the locale under which CPython's
+                                 preferred encoding is ASCII, so the tests fail
+                                 if PythonRuntime stops turning on UTF-8 mode,
+                                 whatever the machine's locale. -->
                             <environmentVariables>
                                 <VLLM4J_ATTENTION_BACKEND>TRITON_ATTN</VLLM4J_ATTENTION_BACKEND>
+                                <LC_ALL>C</LC_ALL>
                             </environmentVariables>
                         </configuration>
                     </plugin>
