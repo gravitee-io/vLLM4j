@@ -57,7 +57,9 @@ public final class VllmEngineBuilder {
   private Boolean enforceEager;
   private Boolean trustRemoteCode;
   private String quantization;
-  private Double swapSpace;
+  private Integer blockSize;
+  private Boolean enableExtensibleKvCache;
+  private Long kvCacheMemoryBytes;
   private Integer seed;
   private Boolean enablePrefixCaching;
   private Boolean enableLora;
@@ -208,7 +210,13 @@ public final class VllmEngineBuilder {
 
   /**
    * Sets the fraction of GPU memory to use for model weights and KV cache.
-   * Default: 0.9 on CUDA, varies on other backends.
+   *
+   * <p>Left unset, vLLM picks it: since vLLM 0.34 that is {@code 1.0} on CUDA,
+   * where the {@linkplain #enableExtensibleKvCache(boolean) extensible KV cache}
+   * sizes the cache from the memory actually free after warmup, and
+   * {@code 0.92} elsewhere. Set it when something vLLM does not measure needs
+   * device memory: another process on the same GPU, or the CPU side of a
+   * unified-memory machine such as Apple Silicon.
    */
   public VllmEngineBuilder gpuMemoryUtilization(double fraction) {
     this.gpuMemoryUtilization = fraction;
@@ -268,10 +276,57 @@ public final class VllmEngineBuilder {
   }
 
   /**
-   * Sets the CPU swap space in GB for offloading KV cache.
+   * Sets the KV cache block size, in tokens.
+   *
+   * <p>vLLM 0.34 raised the CUDA default from 16 to 64; vllm-metal keeps 16.
+   * Smaller blocks waste less memory on short sequences and share prefixes at
+   * a finer grain under {@link #enablePrefixCaching(boolean) prefix caching};
+   * larger ones mean fewer blocks to manage. Some attention backends accept
+   * only certain sizes.
    */
-  public VllmEngineBuilder swapSpace(double swapSpaceGb) {
-    this.swapSpace = swapSpaceGb;
+  public VllmEngineBuilder blockSize(int blockSize) {
+    if (blockSize <= 0) {
+      throw new IllegalArgumentException(
+        "blockSize must be positive, got " + blockSize
+      );
+    }
+    this.blockSize = blockSize;
+    return this;
+  }
+
+  /**
+   * Turns vLLM's extensible KV cache on or off.
+   *
+   * <p>With it, vLLM reserves the KV cache address range up front and commits
+   * physical pages after warmup, so the cache is sized from the memory that is
+   * actually free rather than from a profiling estimate. Left unset, vLLM 0.34
+   * enables it on CUDA where the driver supports virtual memory management,
+   * and {@link #gpuMemoryUtilization(double)} then defaults to {@code 1.0}.
+   * Pass {@code false} to get the estimate-based sizing of earlier versions.
+   * Requesting {@code true} on a backend without support (Metal, CPU) fails
+   * the engine build.
+   */
+  public VllmEngineBuilder enableExtensibleKvCache(boolean enable) {
+    this.enableExtensibleKvCache = enable;
+    return this;
+  }
+
+  /**
+   * Sizes the KV cache in bytes, per device, instead of from
+   * {@link #gpuMemoryUtilization(double)}.
+   *
+   * <p>A fixed size keeps an engine's footprint the same from one machine to
+   * the next, which a JVM sharing the GPU with other work may want. It also
+   * turns the {@linkplain #enableExtensibleKvCache(boolean) extensible KV
+   * cache} off unless that was asked for explicitly.
+   */
+  public VllmEngineBuilder kvCacheMemoryBytes(long bytes) {
+    if (bytes <= 0) {
+      throw new IllegalArgumentException(
+        "kvCacheMemoryBytes must be positive, got " + bytes
+      );
+    }
+    this.kvCacheMemoryBytes = bytes;
     return this;
   }
 
@@ -508,8 +563,16 @@ public final class VllmEngineBuilder {
     return quantization;
   }
 
-  Double swapSpace() {
-    return swapSpace;
+  Integer blockSize() {
+    return blockSize;
+  }
+
+  Boolean enableExtensibleKvCache() {
+    return enableExtensibleKvCache;
+  }
+
+  Long kvCacheMemoryBytes() {
+    return kvCacheMemoryBytes;
   }
 
   Integer seed() {

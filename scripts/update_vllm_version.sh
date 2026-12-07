@@ -56,6 +56,26 @@ for file in "$SETUP_VENV_FILE" "$README_FILE" "$METAL_WHEEL_FILE"; do
   sed -i'' -E "s/$OLD_VLLM_VERSION_RE/$NEW_VLLM_VERSION/g" "$file"
 done
 
+# --- Follow vLLM's own xgrammar and apache-tvm-ffi pins ---
+# setup-venv.sh pins both (see install_common), and they must equal what vLLM
+# requires or `uv pip check` flags the venv. Read them from the new release's
+# requirements instead of leaving the old pair for CI to trip over.
+# Usage: sync_pin <VARIABLE> <requirements file> <package>
+sync_pin() {
+  local var="$1" req="$2" pkg="$3" old new
+  old=$(grep -oE "^${var}=\"[^\"]+\"" "$SETUP_VENV_FILE" | cut -d'"' -f2)
+  new=$(curl -fsSL "https://raw.githubusercontent.com/$UPSTREAM_REPO/v$NEW_VLLM_VERSION/requirements/$req" \
+    | grep -oE "^${pkg} *== *[0-9][0-9.]*" | grep -oE '[0-9][0-9.]*$' | head -1 || true)
+  if [[ -z "$new" ]]; then
+    echo "No ${pkg} pin found in vLLM's requirements/$req — keeping ${var}=${old}."
+  elif [[ "$new" != "$old" ]]; then
+    echo "Updating ${var} from ${old} to ${new} to match vLLM ${NEW_VLLM_VERSION}..."
+    sed -i'' -E "s/^${var}=\"[^\"]+\"/${var}=\"${new}\"/" "$SETUP_VENV_FILE"
+  fi
+}
+sync_pin XGRAMMAR_VERSION common.txt xgrammar
+sync_pin TVM_FFI_VERSION cuda.txt apache-tvm-ffi
+
 # --- Commit and push changes ---
 echo "Committing and pushing changes..."
 git add "$SETUP_VENV_FILE" "$README_FILE" "$METAL_WHEEL_FILE"
