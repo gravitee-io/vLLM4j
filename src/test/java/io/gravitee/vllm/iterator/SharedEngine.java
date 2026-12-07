@@ -43,6 +43,10 @@ final class SharedEngine {
 
   /**
    * Base engine — no LoRA overhead, uses most of the GPU.
+   *
+   * <p>Also sets the KV cache options, values every backend accepts, so that
+   * {@code EngineArgs} rejects them with {@code TypeError} if vLLM renames
+   * one or vLLM4j forwards it under the wrong name.
    */
   static VllmEngine baseEngine() {
     return getOrCreate(
@@ -53,6 +57,8 @@ final class SharedEngine {
         .maxModelLen(4096)
         .maxNumSeqs(4)
         .gpuMemoryUtilization(0.85)
+        .blockSize(16)
+        .enableExtensibleKvCache(false)
     );
   }
 

@@ -165,14 +165,14 @@ public final class VllmEngine implements AutoCloseable {
       PythonTypes.decref(engineArgsKwargs);
       PythonTypes.decref(engineArgsClass);
 
-      // Smart V0/V1 engine selection: distributed configs require V1's
-      // SyncMPClient → EngineCore architecture for subprocess-based GPU
-      // workers. Single-GPU mode stays on V0 (in-process, no subprocesses).
+      // vLLM removed the V0 engine; vllm.engine.llm_engine.LLMEngine is only
+      // an alias of this class. Whether EngineCore runs in-process or behind
+      // SyncMPClient with GPU worker subprocesses follows
+      // VLLM_ENABLE_V1_MULTIPROCESSING, which VllmEngineBuilder sets from
+      // isDistributed() before CPython starts.
       MemorySegment llmEngineClass = PythonCall.importClass(
         arena,
-        builder.isDistributed()
-          ? "vllm.v1.engine.llm_engine"
-          : "vllm.engine.llm_engine",
+        "vllm.v1.engine.llm_engine",
         "LLMEngine"
       );
       MemorySegment fromEngineArgs = PythonTypes.getAttr(
@@ -1793,11 +1793,23 @@ public final class VllmEngine implements AutoCloseable {
       PythonTypes.putDictObj(arena, kwargs, "quantization", pyQuant);
       PythonTypes.decref(pyQuant);
     }
-    if (b.swapSpace() != null) PythonTypes.putDictFloat(
+    if (b.blockSize() != null) PythonTypes.putDictInt(
       arena,
       kwargs,
-      "swap_space",
-      b.swapSpace()
+      "block_size",
+      b.blockSize()
+    );
+    if (b.enableExtensibleKvCache() != null) PythonTypes.putDictObj(
+      arena,
+      kwargs,
+      "enable_extensible_kv_cache",
+      b.enableExtensibleKvCache() ? PythonTypes.pyTrue() : PythonTypes.pyFalse()
+    );
+    if (b.kvCacheMemoryBytes() != null) PythonTypes.putDictInt(
+      arena,
+      kwargs,
+      "kv_cache_memory_bytes",
+      b.kvCacheMemoryBytes()
     );
     if (b.seed() != null) PythonTypes.putDictInt(
       arena,

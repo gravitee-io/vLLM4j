@@ -264,23 +264,6 @@ public final class SamplingParams implements AutoCloseable, Freeable {
   }
 
   /**
-   * Sets the number of sequences to generate and return the best of.
-   *
-   * <p>When {@code bestOf > n}, vLLM generates {@code bestOf} sequences
-   * internally and returns the top {@code n} by log probability.
-   *
-   * @param bestOf number of sequences to generate internally
-   * @return this
-   */
-  public SamplingParams bestOf(int bestOf) {
-    checkNotBuilt();
-    try (var gil = GIL.acquire()) {
-      PythonTypes.putDictInt(arena, kwargs, "best_of", bestOf);
-    }
-    return this;
-  }
-
-  /**
    * Sets the minimum number of tokens to generate before stop sequences
    * or EOS can fire.
    *

@@ -1,8 +1,8 @@
 version: 2.1
 
 orbs:
-  gh: circleci/github-cli@2.7.2
-  keeper: gravitee-io/keeper@0.7.2
+  gh: circleci/github-cli@3.0.1
+  keeper: gravitee-io/keeper@0.7.3
 
 executors:
   macos-executor:
@@ -51,13 +51,18 @@ commands:
       - run:
           name: Install Java 25
           command: |
-            JDK_URL="https://download.java.net/java/GA/jdk25.0.2/b1e0dfa218384cb9959bdcb897162d4e/10/GPL/openjdk-25.0.2_macos-aarch64_bin.tar.gz"
+            # Eclipse Temurin: jdk.java.net only publishes the first two updates
+            # of a release, so it has nothing past 25.0.2. Stay on 25: the build
+            # compiles with --enable-preview, which only runs on the same release.
+            JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz"
+            JDK_SHA256="248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b"
             INSTALL_DIR="/Library/Java/JavaVirtualMachines"
-            JDK_DIR="jdk-25.0.2.jdk"
+            JDK_DIR="jdk-25.0.5.1+2"
 
             sudo mkdir -p $INSTALL_DIR
             cd $INSTALL_DIR
-            sudo curl -L -o jdk.tar.gz $JDK_URL
+            sudo curl -fsSL -o jdk.tar.gz $JDK_URL
+            echo "${JDK_SHA256}  jdk.tar.gz" | shasum -a 256 -c -
             sudo tar -xzf jdk.tar.gz
             sudo rm jdk.tar.gz
 
@@ -111,11 +116,14 @@ commands:
           command: |
             sudo apt -y install maven
 
-            JDK_URL="https://download.java.net/java/GA/jdk25.0.2/b1e0dfa218384cb9959bdcb897162d4e/10/GPL/openjdk-25.0.2_linux-x64_bin.tar.gz"
-            INSTALL_DIR="/usr/lib/jvm/jdk-25.0.2"
+            # Eclipse Temurin, as on macOS (see install-java-macos).
+            JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+            JDK_SHA256="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+            INSTALL_DIR="/usr/lib/jvm/jdk-25"
 
             sudo mkdir -p $INSTALL_DIR
-            curl -L -o /tmp/jdk.tar.gz $JDK_URL
+            curl -fsSL -o /tmp/jdk.tar.gz $JDK_URL
+            echo "${JDK_SHA256}  /tmp/jdk.tar.gz" | sha256sum -c -
             sudo tar -xzf /tmp/jdk.tar.gz -C $INSTALL_DIR --strip-components=1
             rm /tmp/jdk.tar.gz
 
@@ -257,6 +265,10 @@ commands:
       run_decision_integration:
         type: boolean
         default: false
+      persist_generated_sources:
+        description: Hand this platform's jextract bindings to publish_snapshot.
+        type: boolean
+        default: false
     steps:
       - attach_workspace:
           at: /tmp/
@@ -280,6 +292,26 @@ commands:
 
             mvn -s .gravitee.azure.settings.xml clean generate-sources -P<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >>
             mvn -s .gravitee.azure.settings.xml install -DskipTests=false
+      # The bindings only depend on Python.h, so the backend this job builds
+      # with (cpu on Linux) gives the same ones as the release's cuda build.
+      - when:
+          condition:
+            and:
+              - << parameters.persist_generated_sources >>
+              - equal: ["linux", << parameters.os >>]
+          steps:
+            - persist_to_workspace:
+                root: "/home/circleci/vLLM4j"
+                paths: ["target/generated-sources/io/gravitee/vllm/linux"]
+      - when:
+          condition:
+            and:
+              - << parameters.persist_generated_sources >>
+              - equal: ["macosx", << parameters.os >>]
+          steps:
+            - persist_to_workspace:
+                root: "/Users/distiller/vLLM4j"
+                paths: ["target/generated-sources/io/gravitee/vllm/macosx"]
       - when:
           condition: << parameters.run_integration >>
           steps:
@@ -335,14 +367,13 @@ commands:
 
                   mvn -s .gravitee.azure.settings.xml test -Pdecision-integration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >>
 
-  release_tag:
+  install_release_tools:
+    description: Install Node.js and the tools that compute the next version from conventional commits
     steps:
-      - attach_workspace:
-          at: vLLM4j
       - run:
           name: Install npm
           command: |
-            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo bash -
+            curl -fsSL https://deb.nodesource.com/setup_24.x | sudo bash -
             sudo apt install -y nodejs
             node -v
             npm -v
@@ -353,7 +384,59 @@ commands:
               semver \
               conventional-changelog-cli \
               conventional-recommended-bump \
-              conventional-changelog-conventionalcommits \
+              conventional-changelog-conventionalcommits
+
+  azure_artifacts_token:
+    description: >
+      Get a Microsoft Entra token for the Azure Artifacts feeds and export it as
+      AZURE_ARTIFACTS_PAT, which .gravitee.azure.settings.xml reads. The service
+      principal's token lives one hour, so each job that deploys fetches its own.
+      Same as the gravitee orb's azure-artifacts-token command.
+    steps:
+      - keeper/install
+      - run:
+          name: Get an Azure Artifacts token
+          # The credentials stay in shell variables of this step; only the token
+          # goes on, through BASH_ENV.
+          #
+          # 499b84ac-1321-427f-aa17-267ca6975798 is the application id of Azure
+          # DevOps, which Artifacts is part of.
+          command: |
+            CLIENT_ID=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/field/login)
+            CLIENT_SECRET=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/field/password)
+            TENANT=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/custom_field/tenant)
+
+            # --data-urlencode, not -d: Entra secrets often contain + & = that -d
+            # would mangle. The status is captured rather than left to --fail, so
+            # that a refusal is explained instead of ending the step silently.
+            RESPONSE=$(curl -sS --retry 3 --retry-all-errors --retry-delay 5 --max-time 30 \
+              -w '\n%{http_code}' -X POST \
+              "https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token" \
+              --data-urlencode "client_id=${CLIENT_ID}" \
+              --data-urlencode "client_secret=${CLIENT_SECRET}" \
+              --data-urlencode "scope=499b84ac-1321-427f-aa17-267ca6975798/.default" \
+              --data-urlencode "grant_type=client_credentials") || RESPONSE=""
+
+            CODE=$(printf '%s' "$RESPONSE" | tail -1)
+            BODY=$(printf '%s' "$RESPONSE" | sed '$d')
+            if [ "$CODE" != "200" ]; then
+              echo "Entra refused to issue a token (HTTP ${CODE:-no answer})." >&2
+              printf '%s' "$BODY" | jq -r '.error_description // empty' >&2 || true
+              exit 1
+            fi
+
+            TOKEN=$(printf '%s' "$BODY" | jq -r '.access_token // empty') || TOKEN=''
+            if [ -z "$TOKEN" ]; then
+              echo "Entra answered 200 with no access_token in the body." >&2
+              exit 1
+            fi
+            echo "export AZURE_ARTIFACTS_PAT='${TOKEN}'" >> "$BASH_ENV"
+
+  release_tag:
+    steps:
+      - attach_workspace:
+          at: vLLM4j
+      - install_release_tools
       - run:
           name: Tag release version
           command: bash $HOME_DIR/vLLM4j/scripts/release_tag.sh
@@ -389,27 +472,31 @@ commands:
       - attach_workspace:
           at: .
       - prepare-gpg
-      - keeper/install
+      - azure_artifacts_token
       - run:
           name: Maven Deploy
           command: |
-            CLIENT_ID=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/field/login)
-            CLIENT_SECRET=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/field/password)
-            TENANT=$(ksm secret notation keeper://UryantA7MvZe8fkWwcUt8g/custom_field/tenant)
-
-            # The service principal's token lives one hour, so fetch it in the job that uses it.
-            # --data-urlencode, not -d: Entra secrets often contain + & = that -d would mangle.
-            AZURE_ARTIFACTS_PAT=$(curl -sS --fail-with-body --max-time 30 -X POST \
-              "https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token" \
-              --data-urlencode "client_id=${CLIENT_ID}" \
-              --data-urlencode "client_secret=${CLIENT_SECRET}" \
-              --data-urlencode "scope=499b84ac-1321-427f-aa17-267ca6975798/.default" \
-              --data-urlencode "grant_type=client_credentials" | jq -r .access_token)
-            export AZURE_ARTIFACTS_PAT
-
             cd $HOME_DIR/vLLM4j/
             mvn deploy -DskipTests -Dskip.validation --no-transfer-progress -s .gravitee.azure.settings.xml \
               -DaltDeploymentRepository=azure-artifacts-gravitee::default::https://pkgs.dev.azure.com/graviteeio/packages/_packaging/gravitee/maven/v1
+
+  publish_snapshot:
+    description: Publish a temporary version of the branch to the gravitee-snapshots feed
+    steps:
+      - checkout:
+          path: "/home/circleci/vLLM4j"
+      # Maven settings from Setup, and both platforms' jextract bindings from the
+      # build-and-test jobs, straight into the checkout.
+      - attach_workspace:
+          at: /home/circleci/vLLM4j
+      - install_release_tools
+      - azure_artifacts_token
+      - keeper/env-export:
+          secret-url: keeper://TIlcGPFq4rN5GvgnZb9hng/field/password
+          var-name: GITHUB_TOKEN
+      - run:
+          name: Publish a temporary version
+          command: bash $HOME_DIR/vLLM4j/scripts/publish_snapshot.sh
 
   prepare-gpg:
     description: Prepare GPG command
@@ -459,6 +546,7 @@ jobs:
           run_integration: true
           run_vlm_integration: false
           run_decision_integration: true
+          persist_generated_sources: true
 
   build_and_test_linux_x86_64:
     executor: ubuntu_linux_x86_64
@@ -485,10 +573,23 @@ jobs:
           backend: "cpu"
           run_integration: false
           run_vlm_integration: false
+          persist_generated_sources: true
       - save_cache:
           key: m2-v1-{{ checksum "vLLM4j/pom.xml" }}
           paths:
             - /home/circleci/.m2/repository
+
+  # Same as the gravitee orb's "Create tmp version and publish it" job.
+  publish_snapshot:
+    executor: ubuntu_linux_x86_64
+    environment:
+      HOME_DIR: "/home/circleci"
+      LC_ALL: C.UTF-8
+      LANG: C.UTF-8
+    steps:
+      - install_dependencies
+      - install_java_dependencies
+      - publish_snapshot
 
   # ── Source Generation (main branch — for release) ────────────────────────
 
@@ -622,6 +723,13 @@ workflows:
           name: Build and Test -- Linux x86_64
           requires:
             - Setup
+          context:
+            - cicd-orchestrator
+      - publish_snapshot:
+          name: Create tmp version and publish it on Azure Artifacts
+          requires:
+            - Build and Test -- MacOs
+            - Build and Test -- Linux x86_64
           context:
             - cicd-orchestrator
 

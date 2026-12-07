@@ -103,15 +103,26 @@ try (var engine = VllmEngine.builder()
         .enforceEager(true)
         .trustRemoteCode(false)
         .quantization("awq")
-        .swapSpace(4.0)
         .seed(42)
         .kvCacheDtype("auto")
+        .blockSize(16)
         .enablePrefixCaching(true)
         .enableChunkedPrefill(true)
         .build()) {
     // ...
 }
 ```
+
+#### KV cache sizing (vLLM 0.34+)
+
+vLLM 0.34 changed two defaults that decide how much device memory an engine takes. Every option below is left to vLLM when unset.
+
+| Option | vLLM default | When to set it |
+|---|---|---|
+| `gpuMemoryUtilization(double)` | `1.0` on CUDA with the extensible KV cache, `0.92` otherwise | Something vLLM does not measure needs device memory: another process on the GPU, or the CPU side of an Apple Silicon machine. |
+| `enableExtensibleKvCache(boolean)` | On for CUDA drivers with virtual memory management | `false` restores the estimate-based sizing of vLLM 0.33 and earlier. `true` fails on Metal and CPU. |
+| `kvCacheMemoryBytes(long)` | Unset | Pins the KV cache to a fixed size per device, whatever is free. Takes precedence over `gpuMemoryUtilization`. |
+| `blockSize(int)` | `64` on CUDA (was `16`), `16` on Metal | Smaller blocks waste less on short sequences and share prefixes more finely. |
 
 ### Chat templates
 
@@ -219,7 +230,6 @@ try (var sp = new SamplingParams()
 
         // Multi-sequence
         .n(3)
-        .bestOf(5)
 
         // Token handling
         .skipSpecialTokens(true)
