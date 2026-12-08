@@ -81,7 +81,7 @@ class ModelIntrospectionTest {
     // A pre-flight estimate must never be the reason a model fails to load.
     var shape = ModelIntrospection.read(
       arena,
-      "definitely/not-a-real-model-xyz",
+      "gravitee-io/not-a-real-model-xyz",
       false
     );
 

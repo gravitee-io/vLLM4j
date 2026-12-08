@@ -7,7 +7,7 @@ orbs:
 executors:
   macos-executor:
     macos:
-      xcode: 26.3.0
+      xcode: 26.5
     resource_class: m4pro.medium
 
   ubuntu_linux_x86_64:
@@ -329,7 +329,8 @@ commands:
                     source $BASH_ENV
                   fi
 
-                  mvn -s .gravitee.azure.settings.xml test -Pintegration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >>
+                  mvn -s .gravitee.azure.settings.xml test -Pintegration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >> \
+                    || { status=$?; bash scripts/print_crash_reports.sh; exit $status; }
       - when:
           condition: << parameters.run_vlm_integration >>
           steps:
@@ -347,7 +348,8 @@ commands:
                     source $BASH_ENV
                   fi
 
-                  mvn -s .gravitee.azure.settings.xml test -Pvlm-integration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >>
+                  mvn -s .gravitee.azure.settings.xml test -Pvlm-integration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >> \
+                    || { status=$?; bash scripts/print_crash_reports.sh; exit $status; }
       - when:
           condition: << parameters.run_decision_integration >>
           steps:
@@ -365,7 +367,11 @@ commands:
                     source $BASH_ENV
                   fi
 
-                  mvn -s .gravitee.azure.settings.xml test -Pdecision-integration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >>
+                  mvn -s .gravitee.azure.settings.xml test -Pdecision-integration,<< parameters.os >>-<< parameters.platform >>,<< parameters.backend >> \
+                    || { status=$?; bash scripts/print_crash_reports.sh;
+                         # Which of d3's vision operations the GPU gets wrong, if any.
+                         [[ "$(uname)" == "Darwin" ]] && .venv/bin/python -I scripts/mps_op_probe.py || true;
+                         exit $status; }
 
   install_release_tools:
     description: Install Node.js and the tools that compute the next version from conventional commits
@@ -533,6 +539,15 @@ jobs:
     executor: macos-executor
     environment:
       HOME_DIR: "/Users/distiller"
+      # On macOS 26.2+, torch 2.14 runs scaled dot-product attention with
+      # Metal Performance Primitives kernels, chosen on the OS version alone.
+      # The executor's virtual GPU cannot compile them ("unsupported
+      # deferred-static-alloca-size function body"), which fails the
+      # decision models. Back to the MPSGraph path torch used before 2.14.
+      PYTORCH_MPS_DISABLE_PREFILL_ATTENTION: "1"
+      # The test JVMs crash in the native teardown at exit, after every test
+      # has passed: see ExitWithoutNativeTeardown.
+      VLLM4J_TEST_SKIP_NATIVE_TEARDOWN: "1"
     steps:
       - install-java-macos
       - install-maven-macos
