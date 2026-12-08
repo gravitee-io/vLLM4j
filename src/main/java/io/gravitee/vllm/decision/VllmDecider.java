@@ -96,10 +96,60 @@ public final class VllmDecider implements AutoCloseable {
     DRAIN_SECONDS = 5
 
 
+    def mps_linear_drops_bias():
+        import torch
+        import torch.nn.functional as F
+
+        if not torch.backends.mps.is_available():
+            return False
+        for dtype in (torch.float32, torch.float16, torch.bfloat16):
+            for rows in (1, 4):
+                x = torch.ones(rows, 8, dtype=dtype, device="mps")
+                w = torch.zeros(3, 8, dtype=dtype, device="mps")
+                b = torch.ones(3, dtype=dtype, device="mps")
+                if not bool((F.linear(x, w, b) == 1).all()):
+                    return True
+        return False
+
+
+    def add_mps_linear_bias_separately():
+        # Apple's fused matmul-plus-bias kernel, which torch's MPS linear runs,
+        # drops the bias on some GPUs under macOS 26 (torch works around it on
+        # M1 only; macOS 27 fixes it). A model with biased linears, such as a
+        # vision tower, then computes garbage. Where the probe sees it, a biased
+        # linear on MPS runs as the matmul, then the bias added on its own.
+        # F.linear is replaced for the whole interpreter, an engine included:
+        # the bug is the GPU's, not the model's. VLLM4J_MPS_LINEAR_BIAS_SEPARATE
+        # overrides the probe: 1 forces the workaround, 0 keeps torch's linear.
+        import os
+        import sys
+        import torch.nn.functional as F
+
+        if getattr(F.linear, "vllm4j_bias_separately", False):
+            return
+        force = os.environ.get("VLLM4J_MPS_LINEAR_BIAS_SEPARATE")
+        if force == "0":
+            return
+        if not (force == "1" or mps_linear_drops_bias()):
+            return
+        linear = F.linear
+
+        def linear_bias_separately(input, weight, bias=None):
+            if bias is not None and input.device.type == "mps":
+                return linear(input, weight) + bias
+            return linear(input, weight, bias)
+
+        linear_bias_separately.vllm4j_bias_separately = True
+        F.linear = linear_bias_separately
+        print("[vLLM4j] this GPU drops the bias of a fused MPS linear: adding it separately",
+              file=sys.stderr)
+
+
     class Vllm4jDecider:
         def __init__(self, model, serve):
             serve = dict(serve)
             serve["exit_on_device_error"] = False
+            add_mps_linear_bias_separately()
             self.runtime = Runtime(ServeConfig(models=(ModelConfig(**model),), **serve))
             self.runtime.start(background=False)
             self.lock = threading.Lock()

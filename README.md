@@ -643,6 +643,7 @@ try (var decider = VllmDecider.builder()
   - Loading a model freezes the Python heap (`gc.freeze()`): reference cycles among objects that existed then, the engine's included, are not collected until the decider is closed, which unfreezes it.
   - In a container whose CPU quota is below PyTorch's thread count, the runtime lowers `torch.set_num_threads` for the whole process. Set `threads(...)` on the builder, or `OMP_NUM_THREADS`, to keep your own.
   - On a shared GPU, cap the decider with `memoryBudgetGib(...)` and the engine with `gpuMemoryUtilization(...)`.
+  - On some Macs under macOS 26, the GPU drops the bias of a fused linear layer, and a vision model then reads every image wrong. The decider checks for it when it loads; where it sees it, `torch.nn.functional.linear` runs on MPS as a matmul followed by the bias, for the whole process. `VLLM4J_MPS_LINEAR_BIAS_SEPARATE=1` forces that, `0` keeps torch's own linear.
 
 ---
 
